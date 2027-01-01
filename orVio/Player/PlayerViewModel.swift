@@ -2,16 +2,18 @@ import Foundation
 import SwiftUI
 import Observation
 import AVFoundation
+import UIKit
 
-/// Single source of truth for orVio Beta 1.1.0 playback:
-/// - Explicit validated `PlayerState` state machine (no conflicting booleans!)
-/// - Holds persistent `VLCMediaEngine` / `AVPlayerEngine` host views so SwiftUI updates never recreate players
-/// - Manages single cancellable auto-hide timer, seek rollback, external Arabic RTL subtitles,
-///   automatic AVPlayer → VLC fallback, orientation state, and safe progress persistence.
+/// Single source of truth for orVio 2.0.0 playback:
+/// - Explicit validated `PlayerState` state machine
+/// - Persistent `VLCMediaEngine` / `AVPlayerEngine` host views
+/// - Seek-preview thumbnail generator (`AVAssetImageGenerator`)
+/// - Learned format success/refusal + failed URL tracking (`SmartStreamPicker`)
+/// - Per-title audio & subtitle language memory (`LocalStore`)
+/// - Controls lock, double-tap seek indicator, and next-episode prompt card dismissal
 @MainActor
 @Observable
 final class PlayerViewModel {
-    // Public observable UI state
     private(set) var state: PlayerState = .idle
     private(set) var activeEngineKind: PlayerEngineKind = .vlc
     private(set) var hasRenderedFirstFrame = false
@@ -25,6 +27,13 @@ final class PlayerViewModel {
     private(set) var activeExternalSubtitleId: String? = nil
     private(set) var isSwitchingSubtitle = false
     private(set) var subtitleError: String? = nil
+
+    // orVio 2.0.0 UX state
+    var isControlsLocked = false
+    var nextEpisodeDismissed = false
+    var doubleTapFeedback: (text: String, isForward: Bool)? = nil
+    var scrubPreviewImage: UIImage? = nil
+    var scrubStartTime: Double? = nil
 
     var controlsVisible = true
     var activeSheet: ActivePlayerSheet? = nil {
@@ -51,9 +60,9 @@ final class PlayerViewModel {
         var id: String { rawValue }
     }
 
-    // Persistent engine host views (never recreated during SwiftUI re-renders)
     let vlcEngine = VLCMediaEngine()
     let avEngine = AVPlayerEngine()
+    private let previewGenerator = SeekPreviewGenerator()
 
     private var activeEngine: (any PlayerEngineProtocol)? {
         activeEngineKind == .av ? avEngine : vlcEngine
@@ -70,6 +79,7 @@ final class PlayerViewModel {
     private var isClosing = false
     private var hideTask: Task<Void, Never>?
     private var subtitleLoadTask: Task<Void, Never>?
+    private var feedbackClearTask: Task<Void, Never>?
     private var lastSavedAt: Double = 0
     private var lastKnownGoodTime: Double = 0
     private var containerSize: CGSize = .zero
@@ -100,8 +110,27 @@ final class PlayerViewModel {
         return false
     }
 
+    var shouldShowNextEpisodeCard: Bool {
+        guard hasRenderedFirstFrame,
+              !isControlsLocked,
+              !nextEpisodeDismissed,
+              !state.isFailure,
+              !state.isCompleted,
+              store.autoNextEpisode,
+              request.nextEpisode != nil,
+              let dur = duration,
+              dur > 120,
+              (dur - currentTime) <= 90 else { return false }
+        return true
+    }
+
     var isPlayButtonShowingPause: Bool {
         state.isActivelyPlaying
+    }
+
+    var scrubDeltaSec: Double? {
+        guard isScrubbing, let start = scrubStartTime else { return nil }
+        return currentTime - start
     }
 
     // MARK: - Lifecycle
@@ -113,7 +142,6 @@ final class PlayerViewModel {
         controlsVisible = true
         configureAudioSession()
 
-        // Seed videoInfo immediately from real parsed request hints (never fabricated)
         var initial = PlayerVideoInfo()
         if let q = request.qualityHint, !q.isEmpty { initial.resolutionText = q }
         if let vc = request.codecHint, !vc.isEmpty { initial.videoCodec = vc }
@@ -121,6 +149,7 @@ final class PlayerViewModel {
         if let ct = request.containerHint, !ct.isEmpty { initial.container = ct }
         videoInfo = initial
 
+        previewGenerator.prepare(for: request.streamURL, enabled: store.seekPreviewsEnabled)
         state = .resolvingSource
         launchPreferredEngine()
     }
@@ -139,6 +168,7 @@ final class PlayerViewModel {
         isClosing = true
         saveProgress(force: true)
         cancelAllTasks()
+        previewGenerator.reset()
         vlcEngine.onEvent = nil
         avEngine.onEvent = nil
         vlcEngine.stop()
@@ -151,6 +181,8 @@ final class PlayerViewModel {
         case .inactive, .background:
             if isScrubbing {
                 isScrubbing = false
+                scrubPreviewImage = nil
+                scrubStartTime = nil
                 currentTime = lastKnownGoodTime
                 if case .seeking(_, let resumeTo) = state {
                     state = (resumeTo == .playing) ? .playing : .paused
@@ -172,6 +204,12 @@ final class PlayerViewModel {
     // MARK: - Engine Selection & Fallback
 
     private func launchPreferredEngine() {
+        if request.streamURL.isFileURL {
+            let ext = request.streamURL.pathExtension.lowercased()
+            let native = ["mp4", "m4v", "mov"].contains(ext)
+            activateEngine(native ? .av : .vlc, resumeFrom: request.startAtSec)
+            return
+        }
         let ext = request.streamURL.pathExtension.lowercased()
         let isLikelyNative = ["mp4", "m4v", "mov", "m3u8"].contains(ext)
 
@@ -208,7 +246,6 @@ final class PlayerViewModel {
         state = .connecting
         controlsVisible = true
 
-        // Detach and stop BOTH engines first so zero stale events can arrive
         vlcEngine.onEvent = nil
         avEngine.onEvent = nil
         vlcEngine.stop()
@@ -220,14 +257,19 @@ final class PlayerViewModel {
             self?.handleEngineEvent(event, from: kind)
         }
         engine.setAspectMode(aspectMode, containerSize: containerSize)
+
+        let titlePref = store.titlePref(for: request.item.id)
+        let preferredAudio = titlePref?.audioLanguage ?? store.preferredAudioLanguage
+        let preferredSub = titlePref?.subtitleLanguage ?? store.subtitleStyle.preferredLanguage
+
         engine.load(
             url: request.streamURL,
             startAtSec: startSec,
             rate: speed,
             cachingMs: store.bufferPreset.vlcCachingMs,
             hardwareDecoding: store.hardwareDecoding,
-            preferredAudioLanguage: store.preferredAudioLanguage,
-            preferredSubtitleLanguage: store.subtitleStyle.preferredLanguage
+            preferredAudioLanguage: preferredAudio,
+            preferredSubtitleLanguage: preferredSub
         )
         if subtitleDelaySec != 0 { engine.setSubtitleDelay(seconds: subtitleDelaySec) }
         if audioDelaySec != 0 && kind == .vlc { engine.setAudioDelay(seconds: audioDelaySec) }
@@ -267,6 +309,7 @@ final class PlayerViewModel {
 
         case .firstFrameRendered:
             if !hasRenderedFirstFrame {
+                SmartStreamPicker.shared.recordFormatSuccess(codec: request.codecHint, hdr: request.hdrHint)
                 withAnimation(.easeOut(duration: 0.32)) {
                     hasRenderedFirstFrame = true
                 }
@@ -310,7 +353,6 @@ final class PlayerViewModel {
             saveProgress(force: true)
 
         case .failed(let title, let message, let diagnostic):
-            // Smart automatic fallback from AVPlayer → MobileVLCKit once
             if sourceKind == .av && !didFallbackToVLC {
                 didFallbackToVLC = true
                 state = .recovering(attempt: 1, reason: "Switching to VLC / FFmpeg")
@@ -318,6 +360,8 @@ final class PlayerViewModel {
                 activateEngine(.vlc, resumeFrom: resume)
                 return
             }
+            SmartStreamPicker.shared.markURLFailed(request.streamURL)
+            SmartStreamPicker.shared.recordFormatFailure(codec: request.codecHint, hdr: request.hdrHint)
             cancelAutoHide()
             controlsVisible = true
             state = .failed(PlayerFailure(
@@ -330,7 +374,7 @@ final class PlayerViewModel {
         }
     }
 
-    // MARK: - User Interactions
+    // MARK: - User Interactions & Pro Gestures
 
     func toggleControlsVisibility() {
         withAnimation(.easeInOut(duration: 0.22)) {
@@ -343,6 +387,17 @@ final class PlayerViewModel {
         }
     }
 
+    func toggleControlsLock() {
+        isControlsLocked.toggle()
+        if isControlsLocked {
+            controlsVisible = true
+            scheduleAutoHideIfEligible()
+        } else {
+            controlsVisible = true
+            scheduleAutoHideIfEligible()
+        }
+    }
+
     func registerUserInteraction() {
         if !controlsVisible {
             withAnimation(.easeInOut(duration: 0.2)) {
@@ -352,10 +407,35 @@ final class PlayerViewModel {
         scheduleAutoHideIfEligible()
     }
 
+    func handleDoubleTapSeek(isForward: Bool) {
+        guard !isControlsLocked else { return }
+        let step = Double(store.seekDurationSec)
+        seek(by: isForward ? step : -step)
+        let label = "\(isForward ? "+" : "-")\(store.seekDurationSec)s"
+        withAnimation(.easeOut(duration: 0.16)) {
+            doubleTapFeedback = (label, isForward)
+        }
+        feedbackClearTask?.cancel()
+        feedbackClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(680))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeIn(duration: 0.2)) {
+                    self?.doubleTapFeedback = nil
+                }
+            }
+        }
+    }
+
+    func toggleFitFill() {
+        setAspectMode(aspectMode == .fill ? .fit : .fill)
+    }
+
     func replay() {
         registerUserInteraction()
         currentTime = 0
         lastKnownGoodTime = 0
+        nextEpisodeDismissed = false
         state = .playing
         activeEngine?.seek(to: 0, completion: nil)
         activeEngine?.play()
@@ -382,16 +462,29 @@ final class PlayerViewModel {
 
     func beginScrubbing() {
         isScrubbing = true
+        scrubStartTime = currentTime
         lastKnownGoodTime = currentTime
+        scrubPreviewImage = previewGenerator.cachedFrame(at: currentTime)
         cancelAutoHide()
     }
 
     func updateScrubbing(to seconds: Double) {
-        currentTime = max(0, min(seconds, duration ?? seconds))
+        let clamped = max(0, min(seconds, duration ?? seconds))
+        currentTime = clamped
+        if let hit = previewGenerator.cachedFrame(at: clamped) {
+            scrubPreviewImage = hit
+        } else {
+            previewGenerator.requestFrame(at: clamped) { [weak self] img in
+                guard let self, self.isScrubbing else { return }
+                self.scrubPreviewImage = img
+            }
+        }
     }
 
     func endScrubbing(at seconds: Double) {
         isScrubbing = false
+        scrubPreviewImage = nil
+        scrubStartTime = nil
         seek(to: seconds)
     }
 
@@ -455,11 +548,13 @@ final class PlayerViewModel {
         isLandscape = AppOrientationManager.shared.togglePlayerOrientation()
     }
 
-    // MARK: - Audio & Subtitle Controls
+    // MARK: - Audio & Subtitle Controls (with per-title memory!)
 
     func selectAudioTrack(_ track: PlayerTrack) {
         registerUserInteraction()
-        _ = activeEngine?.selectAudioTrack(id: track.id)
+        if activeEngine?.selectAudioTrack(id: track.id) == true, let lang = track.languageCode {
+            store.saveTitleAudioPref(itemId: request.item.id, language: lang)
+        }
     }
 
     func selectEmbeddedSubtitle(_ track: PlayerTrack) {
@@ -468,7 +563,9 @@ final class PlayerViewModel {
         subtitleError = nil
         subtitleCues = []
         activeExternalSubtitleId = nil
-        _ = activeEngine?.selectSubtitleTrack(id: track.id)
+        if activeEngine?.selectSubtitleTrack(id: track.id) == true, let lang = track.languageCode {
+            store.saveTitleSubtitlePref(itemId: request.item.id, language: lang)
+        }
     }
 
     func turnSubtitlesOff() {
@@ -513,10 +610,10 @@ final class PlayerViewModel {
                     if cues.isEmpty {
                         self.subtitleError = "Subtitle file contained no readable lines."
                     } else {
-                        // Disable embedded subtitle so both never overlap!
                         self.activeEngine?.disableEmbeddedSubtitles()
                         self.subtitleCues = cues
                         self.activeExternalSubtitleId = sub.id
+                        self.store.saveTitleSubtitlePref(itemId: self.request.item.id, language: sub.lang)
                     }
                 }
             } catch {
@@ -540,7 +637,7 @@ final class PlayerViewModel {
         activeEngine?.setAudioDelay(seconds: seconds)
     }
 
-    // MARK: - Auto-hide Timer (single cancellable task)
+    // MARK: - Auto-hide Timer
 
     private func scheduleAutoHideIfEligible() {
         cancelAutoHide()
@@ -572,9 +669,9 @@ final class PlayerViewModel {
         cancelAutoHide()
         subtitleLoadTask?.cancel()
         subtitleLoadTask = nil
+        feedbackClearTask?.cancel()
+        feedbackClearTask = nil
     }
-
-    // MARK: - Audio Session & Persistence
 
     private func configureAudioSession() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)

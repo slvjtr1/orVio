@@ -11,6 +11,8 @@ struct DetailView: View {
     @State private var relatedItems: [CatalogItem] = []
     @State private var selectedSeason: Int = 1
     @State private var isLoading = true
+    @State private var isPickingBest = false
+    @State private var bestStatusText: String?
     @State private var errorMessage: String?
     @State private var activeSourceTarget: SourceTarget?
 
@@ -99,30 +101,63 @@ struct DetailView: View {
                     }
                     .clipped()
 
-                // Primary & secondary actions
+                // Primary & secondary actions (1-Tap Play Best + Sources + Library + Taste!)
                 VStack(spacing: 12) {
-                    Button {
-                        openPrimaryPlay()
-                    } label: {
-                        Label(
-                            savedEntry?.isInProgress == true
-                                ? (savedEntry?.lastVideoTitle.map { "Resume \($0)" } ?? "Resume")
-                                : "Find Streams",
-                            systemImage: "play.fill"
-                        )
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(theme.preset.onAccent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(theme.accentGradient)
-                        .clipShape(Capsule())
-                        .shadow(color: theme.preset.accent.opacity(0.45), radius: 14, y: 6)
-                    }
-                    .buttonStyle(.plain)
-
                     HStack(spacing: 10) {
+                        Button {
+                            if store.autoPlayBestStream {
+                                Task { await playBestOrOpenSources() }
+                            } else {
+                                openPrimaryPlay()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isPickingBest {
+                                    ProgressView().tint(theme.preset.onAccent).scaleEffect(0.85)
+                                    Text(bestStatusText ?? "Finding best stream…")
+                                        .font(.subheadline.weight(.bold))
+                                        .lineLimit(1)
+                                } else {
+                                    Image(systemName: "play.fill")
+                                    Text(
+                                        savedEntry?.isInProgress == true
+                                            ? (savedEntry?.lastVideoTitle.map { "Resume \($0)" } ?? "Resume")
+                                            : (store.autoPlayBestStream ? "Play Best" : "Find Streams")
+                                    )
+                                    .font(.headline.weight(.bold))
+                                    .lineLimit(1)
+                                }
+                            }
+                            .foregroundStyle(theme.preset.onAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(theme.accentGradient)
+                            .clipShape(Capsule())
+                            .shadow(color: theme.preset.accent.opacity(0.45), radius: 14, y: 6)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isPickingBest)
+
+                        if store.autoPlayBestStream {
+                            Button {
+                                openPrimaryPlay()
+                            } label: {
+                                Image(systemName: "list.bullet")
+                                    .font(.headline.weight(.bold))
+                                    .foregroundStyle(OrVioPalette.primaryText)
+                                    .frame(width: 50, height: 50)
+                                    .background(OrVioPalette.surface)
+                                    .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.75))
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Browse all stream sources")
+                        }
+                    }
+
+                    HStack(spacing: 8) {
                         actionPill(
-                            title: savedEntry?.inWatchlist == true ? "In Watchlist" : "Watchlist",
+                            title: savedEntry?.inWatchlist == true ? "Saved" : "Watchlist",
                             icon: savedEntry?.inWatchlist == true ? "bookmark.fill" : "bookmark",
                             active: savedEntry?.inWatchlist == true
                         ) {
@@ -130,7 +165,7 @@ struct DetailView: View {
                         }
 
                         actionPill(
-                            title: savedEntry?.isFavorite == true ? "Favorited" : "Favorite",
+                            title: savedEntry?.isFavorite == true ? "Liked" : "Favorite",
                             icon: savedEntry?.isFavorite == true ? "heart.fill" : "heart",
                             active: savedEntry?.isFavorite == true
                         ) {
@@ -138,11 +173,40 @@ struct DetailView: View {
                         }
 
                         actionPill(
-                            title: savedEntry?.isWatched == true ? "Watched" : "Mark Seen",
+                            title: savedEntry?.isWatched == true ? "Watched" : "Seen",
                             icon: savedEntry?.isWatched == true ? "checkmark.circle.fill" : "checkmark.circle",
                             active: savedEntry?.isWatched == true
                         ) {
                             store.toggleWatched(meta?.toCatalogItem() ?? item)
+                        }
+
+                        let mark = store.tasteMark(for: item.id, type: item.type)
+                        Menu {
+                            ForEach([TasteMark.love, .like, .notForMe, .none]) { m in
+                                Button {
+                                    store.setTasteMark(m, for: meta?.toCatalogItem() ?? item)
+                                } label: {
+                                    Label(m == .none ? "Clear Rating" : m.label, systemImage: m.icon)
+                                }
+                            }
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: mark.icon)
+                                    .font(.system(size: 16, weight: .semibold))
+                                Text(mark.label)
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(mark != .none ? theme.preset.accent.opacity(0.32) : OrVioPalette.surface)
+                            .foregroundStyle(mark != .none ? theme.preset.highlight : OrVioPalette.primaryText)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(mark != .none ? theme.preset.highlight.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 0.75)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
                 }
@@ -390,7 +454,7 @@ struct DetailView: View {
         .buttonStyle(.plain)
     }
 
-    private func openPrimaryPlay() {
+    private func resolvedPrimaryTarget() -> SourceTarget {
         if item.type == "series" || item.type == "anime" {
             if let lastVid = savedEntry?.lastVideoId, !lastVid.isEmpty {
                 var prevEp: VideoEpisode?
@@ -405,27 +469,77 @@ struct DetailView: View {
                         nextEp = idx + 1 < sorted.count ? sorted[idx + 1] : nil
                     }
                 }
-                activeSourceTarget = SourceTarget(
-                    videoId: lastVid,
-                    episodeTitle: savedEntry?.lastVideoTitle,
-                    previousEpisode: prevEp,
-                    nextEpisode: nextEp
-                )
-                return
+                return SourceTarget(videoId: lastVid, episodeTitle: savedEntry?.lastVideoTitle, previousEpisode: prevEp, nextEpisode: nextEp)
             }
             if let firstSeason = meta?.sortedSeasons.first(where: { $0 >= 1 }) ?? meta?.sortedSeasons.first,
                let eps = meta?.episodes(for: firstSeason),
                let firstEp = eps.first {
-                activeSourceTarget = SourceTarget(
-                    videoId: firstEp.id,
-                    episodeTitle: firstEp.displayTitle,
-                    previousEpisode: nil,
-                    nextEpisode: eps.count > 1 ? eps[1] : nil
-                )
-                return
+                return SourceTarget(videoId: firstEp.id, episodeTitle: firstEp.displayTitle, previousEpisode: nil, nextEpisode: eps.count > 1 ? eps[1] : nil)
             }
         }
-        activeSourceTarget = SourceTarget(videoId: item.id, episodeTitle: nil, previousEpisode: nil, nextEpisode: nil)
+        return SourceTarget(videoId: item.id, episodeTitle: nil, previousEpisode: nil, nextEpisode: nil)
+    }
+
+    private func openPrimaryPlay() {
+        activeSourceTarget = resolvedPrimaryTarget()
+    }
+
+    private func playBestOrOpenSources() async {
+        let target = resolvedPrimaryTarget()
+        let resume = (savedEntry?.lastVideoId == target.videoId && store.autoResume) ? (savedEntry?.timeOffsetSec ?? 0) : 0
+
+        // Play local offline download immediately if present!
+        if let offline = DownloadManager.shared.completedDownload(for: target.videoId) {
+            let localURL = DownloadManager.shared.localFileURL(for: offline)
+            onPlay(PlaybackRequest(
+                item: meta?.toCatalogItem() ?? item,
+                videoId: target.videoId,
+                episodeTitle: target.episodeTitle,
+                streamURL: localURL,
+                startAtSec: resume,
+                previousEpisode: target.previousEpisode,
+                nextEpisode: target.nextEpisode,
+                subtitles: [],
+                qualityHint: offline.qualityHint
+            ))
+            return
+        }
+
+        isPickingBest = true
+        bestStatusText = "Choosing best stream…"
+        async let st = AddonClient.shared.fetchStreams(addons: store.enabledAddons, type: item.type, videoId: target.videoId)
+        async let sb = AddonClient.shared.fetchSubtitles(addons: store.enabledAddons, type: item.type, videoId: target.videoId)
+        let (streams, subs) = await (st, sb)
+        isPickingBest = false
+        bestStatusText = nil
+
+        if let best = SmartStreamPicker.shared.pickBest(
+            streams: streams,
+            preferredAudioLang: store.titlePref(for: item.id)?.audioLanguage ?? store.preferredAudioLanguage,
+            qualityCap: store.preferredQualityCap,
+            hdrPref: store.hdrPreference
+        ),
+           let raw = best.stream.url,
+           let url = URL(string: raw),
+           store.preferredExternalPlayer == .none {
+            onPlay(PlaybackRequest(
+                item: meta?.toCatalogItem() ?? item,
+                videoId: target.videoId,
+                episodeTitle: target.episodeTitle,
+                streamURL: url,
+                startAtSec: resume,
+                previousEpisode: target.previousEpisode,
+                nextEpisode: target.nextEpisode,
+                subtitles: subs,
+                qualityHint: best.stream.resolutionBadge ?? best.stream.codecBadge,
+                codecHint: best.stream.codecBadge,
+                audioHint: best.stream.audioCodecBadge,
+                containerHint: best.stream.containerBadge,
+                hdrHint: best.stream.hdrBadge
+            ))
+        } else {
+            activeSourceTarget = target
+        }
     }
 
     private func loadMeta() async {

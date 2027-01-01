@@ -71,6 +71,26 @@ final class LocalStore {
             OrVioImageCache.shared.updateMemoryLimit(mb: imageCacheLimitMB)
         }
     }
+    // orVio 2.0.0 — Smart stream picker, seek previews & per-title language memory
+    var preferredQualityCap: PreferredQualityCap {
+        didSet { UserDefaults.standard.set(preferredQualityCap.rawValue, forKey: "orvio.qualityCap") }
+    }
+    var hdrPreference: HDRPreference {
+        didSet { UserDefaults.standard.set(hdrPreference.rawValue, forKey: "orvio.hdrPref") }
+    }
+    var autoPlayBestStream: Bool {
+        didSet { UserDefaults.standard.set(autoPlayBestStream, forKey: "orvio.autoBest") }
+    }
+    var seekPreviewsEnabled: Bool {
+        didSet { UserDefaults.standard.set(seekPreviewsEnabled, forKey: "orvio.seekPreviews") }
+    }
+    var perTitlePrefs: [String: PerTitlePlaybackPref] = [:] {
+        didSet {
+            if let data = try? JSONEncoder().encode(perTitlePrefs) {
+                UserDefaults.standard.set(data, forKey: "orvio.perTitlePrefs")
+            }
+        }
+    }
     // Optional user-provided Trakt integration (retained unchanged)
     var traktClientId: String {
         didSet { UserDefaults.standard.set(traktClientId, forKey: "orvio.traktClientId") }
@@ -129,6 +149,16 @@ final class LocalStore {
         }
         let savedCacheMB = UserDefaults.standard.integer(forKey: "orvio.imgCacheMB")
         self.imageCacheLimitMB = [24, 48, 96].contains(savedCacheMB) ? savedCacheMB : 48
+        let savedCap = UserDefaults.standard.string(forKey: "orvio.qualityCap") ?? ""
+        self.preferredQualityCap = PreferredQualityCap(rawValue: savedCap) ?? .auto
+        let savedHDR = UserDefaults.standard.string(forKey: "orvio.hdrPref") ?? ""
+        self.hdrPreference = HDRPreference(rawValue: savedHDR) ?? .allowHDR
+        self.autoPlayBestStream = UserDefaults.standard.object(forKey: "orvio.autoBest") as? Bool ?? true
+        self.seekPreviewsEnabled = UserDefaults.standard.object(forKey: "orvio.seekPreviews") as? Bool ?? true
+        if let ptData = UserDefaults.standard.data(forKey: "orvio.perTitlePrefs"),
+           let decoded = try? JSONDecoder().decode([String: PerTitlePlaybackPref].self, from: ptData) {
+            self.perTitlePrefs = decoded
+        }
         self.traktClientId = UserDefaults.standard.string(forKey: "orvio.traktClientId") ?? ""
         self.traktAccessToken = UserDefaults.standard.string(forKey: "orvio.traktAccessToken") ?? ""
         self.traktScrobbleEnabled = UserDefaults.standard.object(forKey: "orvio.traktScrobble") as? Bool ?? true
@@ -257,6 +287,45 @@ final class LocalStore {
         entry(for: itemId, type: type)?.watchedEpisodesSet.contains(episodeId) ?? false
     }
 
+    // MARK: - Taste Marks & Per-Title Language Memory (orVio 2.0.0)
+
+    func setTasteMark(_ mark: TasteMark, for item: CatalogItem) {
+        let idx = ensureEntry(from: item)
+        library[idx].tasteMark = (mark == .none) ? nil : mark.rawValue
+        if mark == .none {
+            cleanupIfEmpty(at: idx)
+        }
+        saveLibrary()
+    }
+
+    func tasteMark(for id: String, type: String) -> TasteMark {
+        entry(for: id, type: type)?.resolvedTasteMark ?? .none
+    }
+
+    func isHiddenByTaste(_ id: String, type: String) -> Bool {
+        entry(for: id, type: type)?.resolvedTasteMark == .notForMe
+    }
+
+    func titlePref(for itemId: String) -> PerTitlePlaybackPref? {
+        perTitlePrefs[itemId]
+    }
+
+    func saveTitleAudioPref(itemId: String, language: String) {
+        guard !language.isEmpty else { return }
+        var pref = perTitlePrefs[itemId] ?? PerTitlePlaybackPref()
+        pref.audioLanguage = language.lowercased()
+        pref.updatedAt = Date()
+        perTitlePrefs[itemId] = pref
+    }
+
+    func saveTitleSubtitlePref(itemId: String, language: String) {
+        guard !language.isEmpty else { return }
+        var pref = perTitlePrefs[itemId] ?? PerTitlePlaybackPref()
+        pref.subtitleLanguage = language.lowercased()
+        pref.updatedAt = Date()
+        perTitlePrefs[itemId] = pref
+    }
+
     func resetPreferencesOnly() {
         autoResume = true
         autoNextEpisode = true
@@ -274,6 +343,10 @@ final class LocalStore {
         reduceAnimations = false
         contentPrefs = ContentDisplayPreferences()
         imageCacheLimitMB = 48
+        preferredQualityCap = .auto
+        hdrPreference = .allowHDR
+        autoPlayBestStream = true
+        seekPreviewsEnabled = true
     }
 
     func libraryFileSizeBytes() -> Int64 {
@@ -368,7 +441,7 @@ final class LocalStore {
     private func cleanupIfEmpty(at idx: Int) {
         guard library.indices.contains(idx) else { return }
         let e = library[idx]
-        if !e.inWatchlist && !e.isFavorite && !e.isWatched && e.timeOffsetSec <= 15 {
+        if !e.inWatchlist && !e.isFavorite && !e.isWatched && e.timeOffsetSec <= 15 && (e.tasteMark ?? 0) == 0 {
             library.remove(at: idx)
         }
     }

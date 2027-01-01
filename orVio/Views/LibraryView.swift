@@ -16,6 +16,7 @@ struct LibraryView: View {
         case movies = "Movies"
         case series = "Series"
         case anime = "Anime"
+        case downloads = "Downloads"
         var id: String { rawValue }
     }
 
@@ -23,6 +24,8 @@ struct LibraryView: View {
     @State private var sortOption: LibrarySortOption = .recent
     @State private var searchQuery = ""
     @State private var pendingRemoval: LibraryEntry?
+    @State private var pendingDownloadDelete: DownloadItem?
+    @State private var downloadManager = DownloadManager.shared
 
     private var baseEntries: [LibraryEntry] {
         switch filter {
@@ -35,6 +38,7 @@ struct LibraryView: View {
         case .movies:    return store.library.filter { $0.type == "movie" }
         case .series:    return store.library.filter { $0.type == "series" }
         case .anime:     return store.library.filter { $0.type == "anime" }
+        case .downloads: return []
         }
     }
 
@@ -152,7 +156,9 @@ struct LibraryView: View {
                 }
 
                 ScrollView {
-                    if filteredEntries.isEmpty {
+                    if filter == .downloads {
+                        downloadsListBody
+                    } else if filteredEntries.isEmpty {
                         OrVioEmptyState(
                             title: searchQuery.isEmpty ? "Nothing Here Yet" : "No Matching Titles",
                             message: searchQuery.isEmpty
@@ -251,6 +257,144 @@ struct LibraryView: View {
             } message: {
                 Text("This removes the title and its saved local watch progress.")
             }
+            .confirmationDialog(
+                "Delete Download?",
+                isPresented: Binding(
+                    get: { pendingDownloadDelete != nil },
+                    set: { if !$0 { pendingDownloadDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let dl = pendingDownloadDelete {
+                    Button("Delete \"\(dl.item.name)\"", role: .destructive) {
+                        downloadManager.remove(id: dl.id)
+                        pendingDownloadDelete = nil
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingDownloadDelete = nil }
+            } message: {
+                Text("This permanently removes the offline file from this device.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var downloadsListBody: some View {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let list = trimmed.isEmpty
+            ? downloadManager.items
+            : downloadManager.items.filter { $0.item.name.localizedCaseInsensitiveContains(trimmed) }
+
+        if list.isEmpty {
+            OrVioEmptyState(
+                title: "No Downloads Yet",
+                message: "Tap the download icon next to any direct stream in Sources to save it offline and access it in the Files app.",
+                icon: "arrow.down.circle",
+                accent: theme.preset.highlight
+            )
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(list) { dl in
+                    HStack(spacing: 12) {
+                        Color.clear
+                            .frame(width: 52, height: 76)
+                            .overlay {
+                                OrVioRemoteImage(urlString: dl.item.poster, maxPixelSize: 180) {
+                                    RoundedRectangle(cornerRadius: 8).fill(OrVioPalette.secondarySurface)
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(dl.item.name)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(OrVioPalette.primaryText)
+                                .lineLimit(1)
+                            if let ep = dl.episodeTitle, !ep.isEmpty {
+                                Text(ep)
+                                    .font(.caption)
+                                    .foregroundStyle(OrVioPalette.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            HStack(spacing: 6) {
+                                Text(dl.formattedProgress)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(OrVioPalette.secondaryText)
+                                if let spd = dl.formattedSpeed {
+                                    Text("· \(spd)")
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(theme.preset.highlight)
+                                }
+                            }
+                            if dl.state == .downloading || dl.state == .paused {
+                                ProgressView(value: dl.progressFraction)
+                                    .tint(theme.preset.highlight)
+                            } else if dl.state == .failed, let err = dl.errorMessage {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.preset.highlight)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if dl.state == .completed {
+                            Button {
+                                let url = downloadManager.localFileURL(for: dl)
+                                onPlay(PlaybackRequest(
+                                    item: dl.item,
+                                    videoId: dl.videoId,
+                                    episodeTitle: dl.episodeTitle,
+                                    streamURL: url,
+                                    startAtSec: 0,
+                                    previousEpisode: nil,
+                                    nextEpisode: nil,
+                                    subtitles: [],
+                                    qualityHint: dl.qualityHint
+                                ))
+                            } label: {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(theme.preset.highlight)
+                            }
+                            .buttonStyle(.plain)
+                        } else if dl.state == .downloading {
+                            Button { downloadManager.pause(id: dl.id) } label: {
+                                Image(systemName: "pause.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(OrVioPalette.primaryText)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button { downloadManager.resume(id: dl.id) } label: {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(theme.preset.highlight)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button(role: .destructive) {
+                            pendingDownloadDelete = dl
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                                .foregroundStyle(OrVioPalette.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(OrVioPalette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.white.opacity(0.06), lineWidth: 0.6)
+                    )
+                }
+            }
+            .padding(.horizontal, OrVioSpacing.screen)
+            .padding(.bottom, OrVioSpacing.dockClearance)
         }
     }
 
@@ -265,6 +409,7 @@ struct LibraryView: View {
         case .movies:    return store.library.filter { $0.type == "movie" }.count
         case .series:    return store.library.filter { $0.type == "series" }.count
         case .anime:     return store.library.filter { $0.type == "anime" }.count
+        case .downloads: return downloadManager.items.count
         }
     }
 }

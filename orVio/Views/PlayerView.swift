@@ -1,8 +1,8 @@
 import SwiftUI
 import AVKit
 
-/// orVio Beta 1.1.0 — Rebuilt Media Player View
-/// Explicit non-overlapping Z-index layering guarantees controls stay 100% responsive
+/// orVio 2.0.0 — Flagship Dual-Engine Cinema Player
+/// Explicit non-overlapping Z-index layering keeps all controls 100% responsive
 /// before, during, and after the first video frame on both MobileVLCKit and AVPlayer.
 struct PlayerView: View {
     @Environment(LocalStore.self) private var store
@@ -16,10 +16,9 @@ struct PlayerView: View {
 
     @State private var vm: PlayerViewModel?
     @State private var showDiagnostics = false
+    @State private var pinchActive = false
 
-    private var seekStep: Double {
-        Double(store.seekDurationSec)
-    }
+    private var seekStep: Double { Double(store.seekDurationSec) }
 
     private var seekBackwardIcon: String {
         [5, 10, 15, 30].contains(store.seekDurationSec) ? "gobackward.\(store.seekDurationSec)" : "gobackward.10"
@@ -38,12 +37,10 @@ struct PlayerView: View {
         GeometryReader { geo in
             ZStack {
                 // zIndex 0: Obsidian backing
-                Color.black
-                    .ignoresSafeArea()
-                    .zIndex(0)
+                Color.black.ignoresSafeArea().zIndex(0)
 
                 if let vm {
-                    // zIndex 1: Strictly non-interactive video rendering surface (hitTest returns nil!)
+                    // zIndex 1: Strictly non-interactive video rendering surface (hitTest -> nil!)
                     if !vm.state.isFailure {
                         videoSurfaceLayer(vm: vm)
                             .ignoresSafeArea()
@@ -51,7 +48,7 @@ struct PlayerView: View {
                             .zIndex(1)
                     }
 
-                    // zIndex 2: Cinematic Loading Artwork Overlay (fades out on real first frame; never blocks touches)
+                    // zIndex 2: Cinematic Loading Artwork Overlay (never blocks touches)
                     if vm.shouldShowLoadingArtwork {
                         PlayerLoadingOverlay(
                             item: request.item,
@@ -66,39 +63,43 @@ struct PlayerView: View {
 
                     // zIndex 3: External Arabic RTL / Styled Subtitle Overlay (strictly non-interactive)
                     if let cue = vm.currentSubtitleCue, !vm.state.isFailure, vm.hasRenderedFirstFrame {
-                        externalSubtitleOverlay(cue: cue, controlsVisible: vm.controlsVisible)
+                        externalSubtitleOverlay(cue: cue, controlsVisible: vm.controlsVisible && !vm.isControlsLocked)
                             .allowsHitTesting(false)
                             .zIndex(3)
                     }
 
-                    // zIndex 4: Dedicated transparent tap catcher BELOW controls overlay (never steals button taps!)
+                    // zIndex 4: Dedicated tap / double-tap / pinch catcher strictly BELOW controls overlay
                     if !vm.state.isFailure && !vm.state.isCompleted && vm.hasRenderedFirstFrame {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .ignoresSafeArea()
-                            .onTapGesture {
-                                vm.toggleControlsVisibility()
-                            }
-                            .accessibilityLabel(vm.controlsVisible ? "Hide player controls" : "Show player controls")
+                        gestureSurface(vm: vm, size: geo.size)
                             .zIndex(4)
                     }
 
-                    // zIndex 5: Permanently mounted Controls Overlay (opacity fade prevents gesture/frame churn!)
+                    // zIndex 5: Permanently mounted Controls Overlay (or Lock Pill when locked)
                     if !vm.state.isFailure && !vm.state.isCompleted {
-                        controlsOverlay(vm: vm, size: geo.size)
-                            .opacity(vm.controlsVisible || vm.shouldShowLoadingArtwork ? 1 : 0)
-                            .allowsHitTesting(vm.controlsVisible || vm.shouldShowLoadingArtwork)
-                            .animation(.easeInOut(duration: 0.22), value: vm.controlsVisible)
-                            .zIndex(5)
+                        if vm.isControlsLocked {
+                            lockOverlay(vm: vm)
+                                .opacity(vm.controlsVisible ? 1 : 0)
+                                .allowsHitTesting(vm.controlsVisible)
+                                .animation(.easeInOut(duration: 0.2), value: vm.controlsVisible)
+                                .zIndex(5)
+                        } else {
+                            controlsOverlay(vm: vm, size: geo.size)
+                                .opacity(vm.controlsVisible || vm.shouldShowLoadingArtwork ? 1 : 0)
+                                .allowsHitTesting(vm.controlsVisible || vm.shouldShowLoadingArtwork)
+                                .animation(.easeInOut(duration: 0.22), value: vm.controlsVisible)
+                                .zIndex(5)
+                        }
                     }
 
-                    // zIndex 6: Compact non-blocking mid-playback buffering pill
-                    if vm.shouldShowMidPlaybackBufferPill {
+                    // zIndex 6: Double-tap seek feedback ripple / buffering pill / Next-episode card
+                    if let fb = vm.doubleTapFeedback {
+                        doubleTapPill(text: fb.text, isForward: fb.isForward)
+                            .allowsHitTesting(false)
+                            .zIndex(6)
+                    } else if vm.shouldShowMidPlaybackBufferPill {
                         VStack {
                             HStack(spacing: 8) {
-                                ProgressView()
-                                    .tint(theme.preset.highlight)
-                                    .scaleEffect(0.85)
+                                ProgressView().tint(theme.preset.highlight).scaleEffect(0.85)
                                 Text(vm.state.statusLabel)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.white)
@@ -111,6 +112,11 @@ struct PlayerView: View {
                         }
                         .allowsHitTesting(false)
                         .zIndex(6)
+                    }
+
+                    if vm.shouldShowNextEpisodeCard, let next = request.nextEpisode {
+                        nextEpisodeFloatingCard(vm: vm, next: next)
+                            .zIndex(6)
                     }
 
                     // zIndex 7: Explicit Error or Completed Overlay
@@ -172,6 +178,148 @@ struct PlayerView: View {
         }
     }
 
+    // MARK: - Gesture Layer (Double-tap seek + Single-tap toggle + Pinch Fit/Fill)
+
+    private func gestureSurface(vm: PlayerViewModel, size: CGSize) -> some View {
+        HStack(spacing: 0) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    vm.handleDoubleTapSeek(isForward: false)
+                }
+                .onTapGesture(count: 1) {
+                    vm.toggleControlsVisibility()
+                }
+                .accessibilityLabel("Rewind or toggle controls")
+
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    vm.handleDoubleTapSeek(isForward: true)
+                }
+                .onTapGesture(count: 1) {
+                    vm.toggleControlsVisibility()
+                }
+                .accessibilityLabel("Forward or toggle controls")
+        }
+        .ignoresSafeArea()
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onChanged { value in
+                    guard !vm.isControlsLocked, !pinchActive else { return }
+                    if value > 1.18 {
+                        pinchActive = true
+                        if vm.aspectMode != .fill { vm.setAspectMode(.fill) }
+                    } else if value < 0.84 {
+                        pinchActive = true
+                        if vm.aspectMode != .fit { vm.setAspectMode(.fit) }
+                    }
+                }
+                .onEnded { _ in
+                    pinchActive = false
+                }
+        )
+    }
+
+    private func doubleTapPill(text: String, isForward: Bool) -> some View {
+        HStack {
+            if isForward { Spacer() }
+            VStack(spacing: 4) {
+                Image(systemName: isForward ? seekForwardIcon : seekBackwardIcon)
+                    .font(.title2.weight(.bold))
+                Text(text)
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .background(Color.black.opacity(0.68))
+            .overlay(Capsule().stroke(theme.preset.highlight.opacity(0.55), lineWidth: 1))
+            .clipShape(Capsule())
+            .padding(.horizontal, 38)
+            if !isForward { Spacer() }
+        }
+    }
+
+    private func lockOverlay(vm: PlayerViewModel) -> some View {
+        VStack {
+            HStack {
+                Spacer()
+                Button {
+                    vm.toggleControlsLock()
+                } label: {
+                    Label("Tap to Unlock", systemImage: "lock.open.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background {
+                            Capsule().fill(.clear).glassEffect(.regular.tint(theme.preset.accent.opacity(0.42)), in: .capsule)
+                                .allowsHitTesting(false)
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .padding(.top, 20)
+            Spacer()
+        }
+    }
+
+    private func nextEpisodeFloatingCard(vm: PlayerViewModel, next: VideoEpisode) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("UP NEXT")
+                        .font(.caption2.weight(.heavy))
+                        .foregroundStyle(theme.preset.highlight)
+                    Text(next.displayTitle)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        Button {
+                            vm.prepareToClose()
+                            dismiss()
+                            onRequestEpisode(request.item, next)
+                        } label: {
+                            Label("Play Next", systemImage: "play.fill")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(theme.preset.accent)
+                                .foregroundStyle(theme.preset.onAccent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button("Dismiss") {
+                            vm.nextEpisodeDismissed = true
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(OrVioPalette.secondaryText)
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: 260, alignment: .leading)
+                .background {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.black.opacity(0.78))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(theme.preset.highlight.opacity(0.3), lineWidth: 0.8)
+                        )
+                }
+                .padding(.trailing, 18)
+                .padding(.bottom, vm.controlsVisible ? 116 : 24)
+            }
+        }
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+
     // MARK: - Video Surface Layer
 
     @ViewBuilder
@@ -190,40 +338,26 @@ struct PlayerView: View {
         let centerSpacing: CGFloat = isCompactWidth ? 22 : 34
 
         return ZStack {
-            // Subtle edge scrims strictly for contrast (non-interactive!)
             VStack {
-                LinearGradient(
-                    colors: [Color.black.opacity(0.68), Color.clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 110)
-
+                LinearGradient(colors: [Color.black.opacity(0.68), Color.clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 110)
                 Spacer()
-
-                LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.82)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 148)
+                LinearGradient(colors: [Color.clear, Color.black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 148)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
 
             VStack(spacing: 0) {
-                // TOP BAR: Back button (always tappable, even while loading!) + Title + Engine + AirPlay
-                HStack(spacing: 12) {
-                    Button {
-                        exitPlayer()
-                    } label: {
+                // TOP BAR
+                HStack(spacing: 10) {
+                    Button { exitPlayer() } label: {
                         Image(systemName: "chevron.backward")
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .background {
-                                Circle().fill(.clear).glassEffect(.regular, in: .circle)
-                                    .allowsHitTesting(false)
+                                Circle().fill(.clear).glassEffect(.regular, in: .circle).allowsHitTesting(false)
                             }
                             .contentShape(Circle())
                     }
@@ -242,7 +376,7 @@ struct PlayerView: View {
                                 } else if let y = request.item.yearText {
                                     Text(y)
                                 }
-                                Text("· \(vm.activeEngineKind.rawValue)")
+                                Text("· \(request.streamURL.isFileURL ? "Offline" : vm.activeEngineKind.rawValue)")
                                     .foregroundStyle(theme.preset.highlight)
                             }
                             .font(.caption.weight(.medium))
@@ -251,9 +385,23 @@ struct PlayerView: View {
                         }
                     }
 
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 6)
 
-                    // Native AirPlay button sitting inside a non-interactive Liquid Glass circle backdrop
+                    if vm.hasRenderedFirstFrame {
+                        Button { vm.toggleControlsLock() } label: {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background {
+                                    Circle().fill(.clear).glassEffect(.regular, in: .circle).allowsHitTesting(false)
+                                }
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Lock controls")
+                    }
+
                     ZStack {
                         Circle()
                             .fill(.clear)
@@ -270,29 +418,24 @@ struct PlayerView: View {
 
                 Spacer()
 
-                // CENTER TRANSPORT CLUSTER (only shown once video surface is ready/first frame rendered)
+                // CENTER TRANSPORT CLUSTER
                 if vm.hasRenderedFirstFrame {
                     GlassEffectContainer(spacing: centerSpacing) {
                         HStack(spacing: centerSpacing) {
-                            Button {
-                                vm.seek(by: -seekStep)
-                            } label: {
+                            Button { vm.seek(by: -seekStep) } label: {
                                 Image(systemName: seekBackwardIcon)
                                     .font(.system(size: 22, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 56, height: 56)
                                     .background {
-                                        Circle().fill(.clear).glassEffect(.regular, in: .circle)
-                                            .allowsHitTesting(false)
+                                        Circle().fill(.clear).glassEffect(.regular, in: .circle).allowsHitTesting(false)
                                     }
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Rewind \(store.seekDurationSec) seconds")
 
-                            Button {
-                                vm.togglePlayPause()
-                            } label: {
+                            Button { vm.togglePlayPause() } label: {
                                 Image(systemName: vm.isPlayButtonShowingPause ? "pause.fill" : "play.fill")
                                     .font(.system(size: 30, weight: .bold))
                                     .foregroundStyle(.white)
@@ -309,16 +452,13 @@ struct PlayerView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel(vm.isPlayButtonShowingPause ? "Pause" : "Play")
 
-                            Button {
-                                vm.seek(by: seekStep)
-                            } label: {
+                            Button { vm.seek(by: seekStep) } label: {
                                 Image(systemName: seekForwardIcon)
                                     .font(.system(size: 22, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 56, height: 56)
                                     .background {
-                                        Circle().fill(.clear).glassEffect(.regular, in: .circle)
-                                            .allowsHitTesting(false)
+                                        Circle().fill(.clear).glassEffect(.regular, in: .circle).allowsHitTesting(false)
                                     }
                                     .contentShape(Circle())
                             }
@@ -330,7 +470,7 @@ struct PlayerView: View {
 
                 Spacer()
 
-                // BOTTOM CINEMA BAR (shown once first frame rendered; keeps bottom clear during loading!)
+                // BOTTOM CINEMA BAR
                 if vm.hasRenderedFirstFrame {
                     VStack(spacing: 8) {
                         PlayerTimelineView(
@@ -338,6 +478,8 @@ struct PlayerView: View {
                             duration: vm.duration,
                             bufferedTime: vm.bufferedTime,
                             isScrubbing: vm.isScrubbing,
+                            previewImage: vm.scrubPreviewImage,
+                            scrubDeltaSec: vm.scrubDeltaSec,
                             accentColor: theme.preset.accent,
                             highlightColor: theme.preset.highlight,
                             onBeginScrub: { vm.beginScrubbing() },
@@ -346,7 +488,6 @@ struct PlayerView: View {
                         )
 
                         HStack(spacing: isCompactWidth ? 6 : 8) {
-                            // Left: real resolution hint badge only
                             if let res = vm.videoInfo.resolutionText ?? request.qualityHint, !res.isEmpty {
                                 Text(res)
                                     .font(.caption2.weight(.bold))
@@ -368,28 +509,6 @@ struct PlayerView: View {
                                 }
                             }
 
-                            if let next = request.nextEpisode,
-                               store.autoNextEpisode,
-                               let dur = vm.duration,
-                               dur > 10,
-                               (dur - vm.currentTime) < 120 {
-                                Button {
-                                    vm.prepareToClose()
-                                    dismiss()
-                                    onRequestEpisode(request.item, next)
-                                } label: {
-                                    Label("Next", systemImage: "forward.end.fill")
-                                        .font(.caption.weight(.bold))
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 7)
-                                        .background(theme.preset.accent)
-                                        .foregroundStyle(theme.preset.onAccent)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            // Dedicated Subtitle button
                             pillButton(
                                 icon: "captions.bubble",
                                 label: "Subtitles",
@@ -398,30 +517,24 @@ struct PlayerView: View {
                                 vm.activeSheet = .subtitles
                             }
 
-                            // Dedicated Audio button
                             pillButton(icon: "speaker.wave.2", label: "Audio tracks") {
                                 vm.activeSheet = .audio
                             }
 
-                            // Speed button
-                            Button {
-                                vm.cycleSpeed()
-                            } label: {
+                            Button { vm.cycleSpeed() } label: {
                                 Text(vm.speed == 1.0 ? "1×" : String(format: "%.2g×", vm.speed))
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 10)
                                     .frame(height: 32)
                                     .background {
-                                        Capsule().fill(.clear).glassEffect(.regular, in: .capsule)
-                                            .allowsHitTesting(false)
+                                        Capsule().fill(.clear).glassEffect(.regular, in: .capsule).allowsHitTesting(false)
                                     }
                                     .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Playback speed \(String(format: "%.2g", vm.speed))x")
 
-                            // Dedicated Orientation / Fullscreen toggle button
                             pillButton(
                                 icon: vm.isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                                 label: vm.isLandscape ? "Exit landscape fullscreen" : "Enter landscape fullscreen"
@@ -429,7 +542,6 @@ struct PlayerView: View {
                                 vm.toggleOrientation()
                             }
 
-                            // Advanced Settings button
                             pillButton(icon: "slider.horizontal.3", label: "Playback settings") {
                                 vm.activeSheet = .advanced
                             }
@@ -461,8 +573,6 @@ struct PlayerView: View {
         .accessibilityLabel(label)
     }
 
-    // MARK: - External Arabic RTL Subtitle Overlay
-
     private func externalSubtitleOverlay(cue: SubtitleCue, controlsVisible: Bool) -> some View {
         VStack {
             Spacer()
@@ -486,8 +596,6 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - Error & Completed Overlays
-
     private func errorOverlay(vm: PlayerViewModel, failure: PlayerFailure) -> some View {
         ZStack {
             OrVioPalette.ambientBackdrop(accent: theme.preset.accent)
@@ -506,26 +614,18 @@ struct PlayerView: View {
 
                 HStack(spacing: 12) {
                     if failure.canRetry {
-                        Button("Retry") {
-                            vm.retry()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(theme.preset.accent)
+                        Button("Retry") { vm.retry() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(theme.preset.accent)
                     }
-
                     if vm.activeEngineKind == .av {
-                        Button("Try VLC / FFmpeg") {
-                            vm.switchEngine(to: .vlc)
-                        }
+                        Button("Try VLC / FFmpeg") { vm.switchEngine(to: .vlc) }
+                            .buttonStyle(.bordered)
+                            .tint(theme.preset.highlight)
+                    }
+                    Button("Back") { exitPlayer() }
                         .buttonStyle(.bordered)
-                        .tint(theme.preset.highlight)
-                    }
-
-                    Button("Back") {
-                        exitPlayer()
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
+                        .tint(.white)
                 }
                 .padding(.top, 4)
 
@@ -545,8 +645,9 @@ struct PlayerView: View {
     }
 
     private func completedOverlay(vm: PlayerViewModel) -> some View {
-        ZStack {
-            Color.black.opacity(0.86).ignoresSafeArea()
+        let currentMark = store.tasteMark(for: request.item.id, type: request.item.type)
+        return ZStack {
+            Color.black.opacity(0.88).ignoresSafeArea()
             VStack(spacing: 16) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 44))
@@ -558,10 +659,28 @@ struct PlayerView: View {
                     .font(.subheadline)
                     .foregroundStyle(OrVioPalette.secondaryText)
 
+                // Quick Taste Prompt (100% local)
+                HStack(spacing: 10) {
+                    ForEach([TasteMark.love, .like, .notForMe]) { mark in
+                        let selected = currentMark == mark
+                        Button {
+                            store.setTasteMark(selected ? .none : mark, for: request.item)
+                        } label: {
+                            Label(mark.label, systemImage: mark.icon)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(selected ? theme.preset.accent.opacity(0.38) : OrVioPalette.surface)
+                                .foregroundStyle(selected ? theme.preset.highlight : OrVioPalette.primaryText)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 2)
+
                 HStack(spacing: 12) {
-                    Button {
-                        vm.replay()
-                    } label: {
+                    Button { vm.replay() } label: {
                         Label("Replay", systemImage: "arrow.counterclockwise")
                     }
                     .buttonStyle(.bordered)
@@ -579,11 +698,9 @@ struct PlayerView: View {
                         .tint(theme.preset.accent)
                     }
 
-                    Button("Done") {
-                        exitPlayer()
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(theme.preset.highlight)
+                    Button("Done") { exitPlayer() }
+                        .buttonStyle(.bordered)
+                        .tint(theme.preset.highlight)
                 }
             }
             .padding(24)
@@ -597,25 +714,14 @@ struct PlayerView: View {
     }
 }
 
-// MARK: - Persistent UIView Host (never recreates underlying engine views)
-
 private struct PersistentUIViewHost<ViewType: UIView>: UIViewRepresentable {
     let uiView: ViewType
-
-    func makeUIView(context: Context) -> ViewType {
-        uiView
-    }
-
-    func updateUIView(_ uiView: ViewType, context: Context) {
-        // Intentionally empty: player engines own their own rendering layer directly.
-    }
+    func makeUIView(context: Context) -> ViewType { uiView }
+    func updateUIView(_ uiView: ViewType, context: Context) {}
 }
-
-// MARK: - Native AirPlay Route Picker
 
 private struct AirPlayRouteButton: UIViewRepresentable {
     let accent: Color
-
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.tintColor = .white
@@ -623,7 +729,6 @@ private struct AirPlayRouteButton: UIViewRepresentable {
         picker.prioritizesVideoDevices = true
         return picker
     }
-
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
         uiView.activeTintColor = UIColor(accent)
     }

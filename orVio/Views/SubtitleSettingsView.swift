@@ -64,7 +64,7 @@ struct SubtitleSettingsView: View {
                 VStack(alignment: .leading) {
                     Text("Font Size: \(Int(s.subtitleStyle.fontScale * 100))%")
                         .font(.subheadline)
-                    Slider(value: $s.subtitleStyle.fontScale, in: 0.6...2.2, step: 0.05)
+                    Slider(value: $s.subtitleStyle.fontScale, in: 0.6...3.0, step: 0.05)
                         .tint(theme.preset.highlight)
                 }
                 .listRowBackground(OrVioPalette.surface)

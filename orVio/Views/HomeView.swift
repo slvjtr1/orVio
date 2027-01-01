@@ -344,11 +344,11 @@ struct HomeView: View {
         async let animeTask = try? AddonClient.shared.fetchCatalog(addon: catalogAddon, type: "series", catalogId: "top", genre: "Animation")
 
         let (m, s, nm, ns, a) = await (moviesTask, seriesTask, newMoviesTask, newSeriesTask, animeTask)
-        trendingMovies = Array((m ?? []).prefix(20))
-        popularSeries = Array((s ?? []).prefix(20))
-        newMovies = Array((nm ?? []).prefix(20))
-        newSeries = Array((ns ?? []).prefix(20))
-        animeItems = Array((a ?? []).prefix(20))
+        trendingMovies = Array((m ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        popularSeries = Array((s ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        newMovies = Array((nm ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        newSeries = Array((ns ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        animeItems = Array((a ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
 
         if trendingMovies.isEmpty && popularSeries.isEmpty {
             errorMessage = "Check your internet connection or installed catalog add-ons."
@@ -364,10 +364,10 @@ struct HomeView: View {
         async let comTask = try? AddonClient.shared.fetchCatalog(addon: catalogAddon, type: "movie", catalogId: "top", genre: "Comedy")
 
         let (act, sci, dra, hor, com) = await (actTask, sciTask, draTask, horTask, comTask)
-        actionMovies = Array((act ?? []).prefix(20))
-        sciFiMovies = Array((sci ?? []).prefix(20))
-        dramaSeries = Array((dra ?? []).prefix(20))
-        horrorMovies = Array((hor ?? []).prefix(20))
-        comedyMovies = Array((com ?? []).prefix(20))
+        actionMovies = Array((act ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        sciFiMovies = Array((sci ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        dramaSeries = Array((dra ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        horrorMovies = Array((hor ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
+        comedyMovies = Array((com ?? []).filter { !store.isHiddenByTaste($0.id, type: $0.type) }.prefix(20))
     }
 }

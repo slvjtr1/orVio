@@ -6,26 +6,22 @@
 
 <h3 align="center">Your Entertainment. One Place.</h3>
 
-**orVio Beta 1.0.0 (Build 1)** is a **100% original, lightweight, native SwiftUI iOS 26+ media center** built from scratch — zero C/SDL2 wrappers, zero forced cloud accounts, zero legacy logos.
+**orVio 2.0.0** is a **100% original, pure SwiftUI iOS 26+ media center** combining the best lessons from native C/media-center apps (smart best-stream scoring, learned format refusal, offline downloads, seek previews, per-title language memory, taste marks, pro gestures) with Apple’s real native **Liquid Glass** design — zero forced accounts, zero legacy logos, zero GPL bloat.
 
-## Key Features
-- **Native Apple Liquid Glass Navigation (iOS 26+):**
-  - 5-tab floating capsule dock (**Home**, **Discover**, **Library**, **Calendar**, **Settings**) built on `GlassEffectContainer`, `.glassEffect()`, `.glassEffectID()`, and `.glassEffectTransition(.matchedGeometry)`.
-  - Zero nested glass layers: stationary outer glass shell with a single persistent interactive morphing lens that glides smoothly on long-press and drag with RTL-safe measured bounds, haptics, cancel restoration, VoiceOver adjustable actions, Dynamic Type support, and Reduce Motion support.
-- **Rich Entertainment Experience:**
-  - **Home:** Paging hero carousel, Continue Watching, Trending Movies, Popular Series, Anime, New Movies/Series, Genre rows, Recently Watched, My Favorites, and working **See All** catalog browsing with sorting, genre filtering, and pagination.
-  - **Discover & Search:** Pinned top search bar, debounced multi-add-on search, search history, and organized filter sheet (genre, period, minimum rating, sort order, watched status, provider).
-  - **Library:** 9 filters with counts (`All`, `Watching`, `Watchlist`, `Favorites`, `Recent`, `Completed`, `Movies`, `Series`, `Anime`), inline search, sorting, per-episode watched tracking, and safe local JSON backup/restore.
-  - **Calendar:** Verified upcoming and recently released dates from installed metadata add-ons for tracked Library series/anime.
-- **Dual-Engine Cinema Player (`MobileVLCKit 3.7.5` + `AVPlayer`):**
-  - Explicit `PlayerState` state machine, non-interactive UIKit video surfaces (`hitTest -> nil`) so controls stay 100% responsive before/during/after the first frame.
-  - Cinematic artwork loading overlay with custom orVio burgundy/crimson arc loader, real stage labels, V-emblem fallback, and smooth first-frame crossfade.
-  - Custom drag-to-seek timeline with buffered range bar and `--:--` placeholder until duration is known.
-  - Dedicated **Audio**, **Subtitles** (Arabic RTL + UTF-8/Windows-1256 + ASS/SSA via VLC + sync delays), and **Advanced Settings** sheets, plus runtime **Landscape/Portrait** orientation switching, AirPlay, and PiP (AVPlayer).
-- **100% Local-First & Account-Free:**
-  - Powered directly by open add-on protocol URLs (`manifest.json`, `/catalog`, `/meta`, `/stream`, `/subtitles`). Ships with open `Cinemeta` metadata catalog only.
-  - Includes optional one-time local Stremio migration and optional user-supplied Trakt integration (no embedded secrets, no required login).
-- **8 Theme Presets:** Crimson *(default)*, Burgundy, Ruby, Purple, Sapphire, Emerald, Amber, Monochrome.
+## What’s New in 2.0.0
+- **1-Tap “Play Best” Smart Stream Picker (`SmartStreamPicker`):**
+  - Scores every add-on source deterministically against preferred audio language, quality cap (`Auto` / `4K` / `1080p` / `720p`), HDR preference, container/codec quality, CAM/junk filtering, and **learned format refusal memory** (automatically avoids formats that fail repeatedly until cleared or succeeding again, and skips failed session URLs).
+  - Sources tray now includes **Add-on provider pill tabs**, a **BEST** badge, and **1-tap Offline Download** buttons.
+- **Offline Direct Downloads (`DownloadManager`):**
+  - Native `URLSessionDownloadTask` downloads with pause/resume (`resumeData`), live progress & speed, and offline `file://` playback right inside **Library → Downloads** and visible in the iOS **Files** app (`Documents/orVioDownloads`).
+- **Live Scrubbing Seek Previews (`SeekPreviewGenerator`):**
+  - Floating preview bubble above the timeline showing keyframe thumbnails (via `AVAssetImageGenerator` for direct/offline MP4/MOV/HLS) plus timestamp and `+/-` delta.
+- **Pro Player Gestures & Up-Next Experience:**
+  - Double-tap left/right to seek with animated HUD pill, pinch to toggle Fit/Fill, **Controls Lock** button (`Tap to Unlock`), floating **Up Next** episode card, **per-title audio/subtitle language memory**, subtitle format tags (`ASS`, `PGS`, `VobSub`, `SRT`, `VTT`, `RTL`), and subtitle scaling up to **300%**.
+- **Local Taste Marks:**
+  - **Love / Like / Not for me** ratings on details and after finishing playback (100% local); titles marked **Not for me** are hidden automatically from Home discovery rows.
+- **Native Liquid Glass 5-Tab Navigation:**
+  - Continuous peer-layered `GlassEffectContainer` floating dock (**Home**, **Discover**, **Library**, **Calendar**, **Settings**) with single morphing selection lens, RTL-safe long-press-and-drag gliding, haptics, and full accessibility.
 
 ## Build (macOS / Xcode 26+)
 
@@ -35,9 +31,7 @@ xcodegen generate
 xcodebuild -project orVio.xcodeproj -scheme orVio -configuration Release -sdk iphoneos -arch arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
-Or run the included GitHub Actions workflow (`macos-26-intel`).
-
-> **Note:** Unsigned IPA builds are packaged for sideloading/signing tools (e.g., AltStore/SideStore/TrollStore/Xcode re-signing) and are not directly installable without signing.
+> **Note:** Unsigned IPA builds are packaged for signing/sideloading tools (AltStore, SideStore, TrollStore, or Xcode re-signing).
 
 ## License
 

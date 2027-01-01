@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     @State private var cacheSizeText = "0 MB"
     @State private var dbSizeText = "0 KB"
+    @State private var downloadsSizeText = "0 MB"
     @State private var backupDoc: OrVioBackupDocument?
     @State private var showExporter = false
     @State private var showImporter = false
@@ -35,7 +36,7 @@ struct SettingsView: View {
                             Text("Your Entertainment. One Place.")
                                 .font(.caption)
                                 .foregroundStyle(OrVioPalette.secondaryText)
-                            Text("Beta 1.0.0 (Build 1) · Local-Only")
+                            Text("2.0.0 (Build 1) · Local-Only")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(theme.preset.highlight)
                         }
@@ -163,6 +164,26 @@ struct SettingsView: View {
                     }
                     .listRowBackground(OrVioPalette.surface)
 
+                    Toggle("Auto-play Best Stream (1-Tap)", isOn: $bindableStore.autoPlayBestStream)
+                        .listRowBackground(OrVioPalette.surface)
+
+                    Picker("Preferred Quality Cap", selection: $bindableStore.preferredQualityCap) {
+                        ForEach(PreferredQualityCap.allCases) { cap in
+                            Text(cap.rawValue).tag(cap)
+                        }
+                    }
+                    .listRowBackground(OrVioPalette.surface)
+
+                    Picker("HDR Preference", selection: $bindableStore.hdrPreference) {
+                        ForEach(HDRPreference.allCases) { hp in
+                            Text(hp.rawValue).tag(hp)
+                        }
+                    }
+                    .listRowBackground(OrVioPalette.surface)
+
+                    Toggle("Seek Preview Thumbnails", isOn: $bindableStore.seekPreviewsEnabled)
+                        .listRowBackground(OrVioPalette.surface)
+
                     Toggle("Auto-resume Progress", isOn: $bindableStore.autoResume)
                         .listRowBackground(OrVioPalette.surface)
 
@@ -252,6 +273,9 @@ struct SettingsView: View {
                     LabeledContent("Local Library Database", value: dbSizeText)
                         .listRowBackground(OrVioPalette.surface)
 
+                    LabeledContent("Offline Downloads (Files App)", value: downloadsSizeText)
+                        .listRowBackground(OrVioPalette.surface)
+
                     Button {
                         if let data = try? store.exportBackupData() {
                             backupDoc = OrVioBackupDocument(data: data)
@@ -286,9 +310,9 @@ struct SettingsView: View {
                 ) {
                     LabeledContent("Privacy", value: "100% On-Device")
                         .listRowBackground(OrVioPalette.surface)
-                    LabeledContent("Version", value: "1.0.0")
+                    LabeledContent("Version", value: "2.0.0")
                         .listRowBackground(OrVioPalette.surface)
-                    LabeledContent("Channel", value: "Beta")
+                    LabeledContent("Channel", value: "Release")
                         .listRowBackground(OrVioPalette.surface)
                     LabeledContent("Build", value: "1")
                         .listRowBackground(OrVioPalette.surface)
@@ -307,6 +331,18 @@ struct SettingsView: View {
                         Text("24 MB").tag(24)
                         Text("48 MB").tag(48)
                         Text("96 MB").tag(96)
+                    }
+                    .listRowBackground(OrVioPalette.surface)
+
+                    Button {
+                        SmartStreamPicker.shared.resetLearnedRefusals()
+                        toastMessage = "Cleared learned stream refusals and session failures."
+                    } label: {
+                        LabeledContent {
+                            Text(SmartStreamPicker.shared.learnedRefusalsSummary())
+                        } label: {
+                            Label("Reset Learned Format Checks", systemImage: "wand.and.stars")
+                        }
                     }
                     .listRowBackground(OrVioPalette.surface)
 
@@ -408,6 +444,7 @@ struct SettingsView: View {
         formatter.countStyle = .file
         cacheSizeText = formatter.string(fromByteCount: OrVioImageCache.shared.diskSizeBytes())
         dbSizeText = formatter.string(fromByteCount: store.libraryFileSizeBytes())
+        downloadsSizeText = formatter.string(fromByteCount: DownloadManager.shared.totalDiskBytes())
     }
 }
 

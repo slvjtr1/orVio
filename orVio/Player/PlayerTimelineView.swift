@@ -1,11 +1,15 @@
 import SwiftUI
+import UIKit
 
-/// High-precision drag-to-seek timeline with buffered progress and neutral `--:--` duration placeholder.
+/// High-precision drag-to-seek timeline with buffered progress, neutral `--:--` duration placeholder,
+/// and floating live seek-preview bubble (thumbnail when available + timestamp + delta).
 struct PlayerTimelineView: View {
     let currentTime: Double
     let duration: Double?
     let bufferedTime: Double?
     let isScrubbing: Bool
+    let previewImage: UIImage?
+    let scrubDeltaSec: Double?
     let accentColor: Color
     let highlightColor: Color
     let onBeginScrub: () -> Void
@@ -38,6 +42,7 @@ struct PlayerTimelineView: View {
                 let width = max(geo.size.width, 1)
                 let trackHeight: CGFloat = isScrubbing ? 6 : 4
                 let knobSize: CGFloat = isScrubbing ? 18 : 13
+                let thumbCenterX = max(knobSize / 2, min(width - knobSize / 2, width * progressFraction))
 
                 ZStack(alignment: .leading) {
                     // Base track
@@ -69,10 +74,21 @@ struct PlayerTimelineView: View {
                             .fill(Color.white)
                             .frame(width: knobSize, height: knobSize)
                             .shadow(color: accentColor.opacity(0.6), radius: isScrubbing ? 8 : 3)
-                            .offset(x: max(0, min(width - knobSize, width * progressFraction - knobSize / 2)))
+                            .offset(x: thumbCenterX - knobSize / 2)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topLeading) {
+                    if isScrubbing && hasKnownDuration {
+                        previewBubble
+                            .offset(
+                                x: max(0, min(width - 144, thumbCenterX - 72)),
+                                y: previewImage != nil ? -112 : -46
+                            )
+                            .allowsHitTesting(false)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    }
+                }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -102,6 +118,38 @@ struct PlayerTimelineView: View {
                 .foregroundStyle(.white.opacity(0.86))
                 .frame(minWidth: 46, alignment: .trailing)
         }
+    }
+
+    private var previewBubble: some View {
+        VStack(spacing: 5) {
+            if let previewImage {
+                Image(uiImage: previewImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 136, height: 76)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color.white.opacity(0.25), lineWidth: 0.8)
+                    )
+            }
+            HStack(spacing: 6) {
+                Text(Self.formatTime(currentTime))
+                    .font(.caption2.monospacedDigit().weight(.bold))
+                    .foregroundStyle(.white)
+                if let d = scrubDeltaSec, abs(d) >= 1 {
+                    Text("\(d >= 0 ? "+" : "-")\(Self.formatTime(abs(d)))")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(highlightColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.black.opacity(0.82))
+            .clipShape(Capsule())
+        }
+        .frame(width: 144)
+        .shadow(color: .black.opacity(0.65), radius: 10, y: 4)
     }
 
     static func formatTime(_ sec: Double) -> String {

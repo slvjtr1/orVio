@@ -172,6 +172,9 @@ struct PlayerSubtitleSheet: View {
                                             if let lang = track.languageCode, !lang.isEmpty {
                                                 pill(lang, accent: false)
                                             }
+                                            if let fmt = Self.formatTag(for: track.name, fallback: track.codec) {
+                                                pill(fmt, accent: false)
+                                            }
                                             if track.isRTL {
                                                 pill("RTL", accent: true)
                                             }
@@ -199,6 +202,9 @@ struct PlayerSubtitleSheet: View {
                                     Text(sub.lang.uppercased())
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(OrVioPalette.primaryText)
+                                    if let fmt = Self.formatTag(for: sub.url, fallback: nil) {
+                                        pill(fmt, accent: false)
+                                    }
                                     if sub.lang.lowercased().hasPrefix("ar") {
                                         pill("RTL", accent: true)
                                     }
@@ -249,6 +255,16 @@ struct PlayerSubtitleSheet: View {
             .background(accent ? theme.preset.accent.opacity(0.32) : OrVioPalette.secondarySurface)
             .foregroundStyle(OrVioPalette.primaryText)
             .clipShape(Capsule())
+    }
+
+    private static func formatTag(for text: String, fallback: String?) -> String? {
+        let low = text.lowercased()
+        if low.contains(".ass") || low.contains("ssa") || low.contains("ass") { return "ASS" }
+        if low.contains("pgs") || low.contains("hdmv") { return "PGS" }
+        if low.contains("vobsub") || low.contains("dvdsub") { return "VobSub" }
+        if low.contains(".vtt") || low.contains("webvtt") { return "VTT" }
+        if low.contains(".srt") || low.contains("subrip") { return "SRT" }
+        return fallback
     }
 }
 

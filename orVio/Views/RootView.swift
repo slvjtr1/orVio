@@ -15,6 +15,7 @@ struct PlaybackRequest: Identifiable, Hashable, Sendable {
     var codecHint: String? = nil
     var audioHint: String? = nil
     var containerHint: String? = nil
+    var hdrHint: String? = nil
 }
 
 struct NextEpisodeRequest: Identifiable {

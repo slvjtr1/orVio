@@ -384,6 +384,8 @@ struct LibraryEntry: Codable, Hashable, Identifiable, Sendable {
     var addedAt: Date
     /// Backward-compatible per-episode watched tracking (Beta 1.0.0)
     var watchedEpisodeIds: [String]?
+    /// Optional local taste rating: 1 = Not for me, 2 = Like, 3 = Love (orVio 2.0.0)
+    var tasteMark: Int?
 
     var progressFraction: Double {
         guard durationSec > 1 else { return 0 }
@@ -402,6 +404,118 @@ struct LibraryEntry: Codable, Hashable, Identifiable, Sendable {
 
     var uniqueKey: String { "\(type):\(id)" }
     var watchedEpisodesSet: Set<String> { Set(watchedEpisodeIds ?? []) }
+    var resolvedTasteMark: TasteMark { TasteMark(rawValue: tasteMark ?? 0) ?? .none }
+}
+
+// MARK: - Local Taste Marks (orVio 2.0.0 — 100% on-device)
+
+enum TasteMark: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case none = 0
+    case notForMe = 1
+    case like = 2
+    case love = 3
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .none:     return "Rate"
+        case .notForMe: return "Not for me"
+        case .like:     return "Like"
+        case .love:     return "Love"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .none:     return "hand.thumbsup"
+        case .notForMe: return "hand.thumbsdown.fill"
+        case .like:     return "hand.thumbsup.fill"
+        case .love:     return "sparkles"
+        }
+    }
+}
+
+// MARK: - Per-Title Audio / Subtitle Memory (orVio 2.0.0)
+
+struct PerTitlePlaybackPref: Codable, Hashable, Sendable {
+    var audioLanguage: String?
+    var subtitleLanguage: String?
+    var updatedAt: Date = Date()
+}
+
+// MARK: - Smart Stream Scoring Preferences (orVio 2.0.0)
+
+enum PreferredQualityCap: String, CaseIterable, Identifiable, Sendable {
+    case auto = "Auto (Best)"
+    case uhd4k = "Up to 4K"
+    case fhd1080 = "Up to 1080p"
+    case hd720 = "Up to 720p"
+
+    var id: String { rawValue }
+
+    var maxRank: Int {
+        switch self {
+        case .auto, .uhd4k: return 0
+        case .fhd1080:      return 3
+        case .hd720:        return 2
+        }
+    }
+}
+
+enum HDRPreference: String, CaseIterable, Identifiable, Sendable {
+    case allowHDR = "Allow HDR / DV"
+    case sdrOnly = "Prefer SDR"
+
+    var id: String { rawValue }
+}
+
+// MARK: - Offline Direct Downloads (orVio 2.0.0)
+
+enum DownloadState: String, Codable, Sendable {
+    case downloading
+    case paused
+    case completed
+    case failed
+}
+
+struct DownloadItem: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var item: CatalogItem
+    var videoId: String
+    var episodeTitle: String?
+    var sourceURL: String
+    var localFilename: String
+    var qualityHint: String?
+    var state: DownloadState
+    var bytesWritten: Int64
+    var totalBytes: Int64
+    var bytesPerSecond: Int64
+    var createdAt: Date
+    var errorMessage: String?
+
+    var progressFraction: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(max(Double(bytesWritten) / Double(totalBytes), 0), 1)
+    }
+
+    var formattedProgress: String {
+        let fmt = ByteCountFormatter()
+        fmt.allowedUnits = [.useGB, .useMB]
+        fmt.countStyle = .file
+        if totalBytes > 0 {
+            return "\(fmt.string(fromByteCount: bytesWritten)) / \(fmt.string(fromByteCount: totalBytes))"
+        }
+        return fmt.string(fromByteCount: bytesWritten)
+    }
+
+    var formattedSpeed: String? {
+        guard state == .downloading && bytesPerSecond > 0 else { return nil }
+        let fmt = ByteCountFormatter()
+        fmt.allowedUnits = [.useMB, .useKB]
+        fmt.countStyle = .file
+        return "\(fmt.string(fromByteCount: bytesPerSecond))/s"
+    }
 }
 
 // MARK: - Calendar Item (real metadata only — zero fabricated dates)
@@ -522,7 +636,7 @@ enum SubtitleColorOption: String, CaseIterable, Identifiable, Sendable {
 }
 
 struct SubtitleStyleSettings: Codable, Hashable, Sendable {
-    var fontScale: Double = 1.0          // 0.6 ... 2.2
+    var fontScale: Double = 1.0          // 0.6 ... 3.0
     var colorOption: String = SubtitleColorOption.white.rawValue
     var backgroundOpacity: Double = 0.55 // 0.0 ... 0.9
     var bottomOffset: Double = 28        // pt above bottom edge
